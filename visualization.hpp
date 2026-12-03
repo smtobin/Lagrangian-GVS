@@ -33,6 +33,7 @@
 #include <vtkSkybox.h>
 #include <vtkTexture.h>
 #include <vtkTriangleFilter.h>
+#include <vtkCallbackCommand.h>
 
 #include <vtkSequencePass.h>
 #include <vtkShadowMapBakerPass.h>
@@ -58,6 +59,10 @@ struct ContinuumRobotGraphicsObject
     /** Pointer to continuum robot being visualized */
     ContinuumRobot* robot;
 
+    /** Joint values and associated time */
+    std::vector<VecXr> qs;
+    std::vector<Real> ts;
+
 private:
     /** Cache vector of cross section points */
     std::vector<Vec3r> _cross_section_points;
@@ -79,9 +84,11 @@ private:
     vtkSmartPointer<vtkPolyDataMapper> _vtk_poly_data_mapper;
 
 public:
-    ContinuumRobotGraphicsObject(ContinuumRobot* robot_, unsigned num_samples_)
+    ContinuumRobotGraphicsObject(ContinuumRobot* robot_, unsigned num_samples_, const std::vector<VecXr>& qs_, const std::vector<Real>& ts_)
         : robot(robot_)
         , num_samples(num_samples_)
+        , qs(qs_)
+        , ts(ts_)
         , _s_ips(num_samples)
         , _draw_end_caps(false)
         , _cap_resolution(10)
@@ -121,9 +128,6 @@ public:
         std::vector<Mat4r> Ts = robot->integratePoseAlongLength(_s_ips, robot->_q);
 
         vtkNew<vtkPoints> points;
-
-        int _cap_resolution = 10;
-        int _tubular_resolution = 10;
 
         // base cap
         Mat3r R_beg = Ts.front().block<3,3>(0,0);
@@ -393,12 +397,19 @@ struct Visualization
     /** Graphics objects */
     std::vector<ContinuumRobotGraphicsObject> _graphics_objects;
 
-    void displayWindow() { _render_window->Render(); }
-    void interactorStart() { _interactor->Start(); }
+    /** Frame indices of graphics objects in their playback */
+    std::vector<unsigned> _frame_index;
 
-    void addGraphicsObject(ContinuumRobot* robot, int num_samples)
+    /** Start time of playback */
+    std::chrono::high_resolution_clock::time_point _start_time;
+
+    void displayWindow() { _render_window->Render(); }
+    void interactorStart() { _start_time = std::chrono::high_resolution_clock::now(); _interactor->Start(); }
+
+    void addGraphicsObject(ContinuumRobot* robot, int num_samples, const std::vector<VecXr>& qs, const std::vector<Real>& ts)
     {
-        _graphics_objects.emplace_back(robot, num_samples);
+        _graphics_objects.emplace_back(robot, num_samples, qs, ts);
+        _frame_index.push_back(0);
     }
 
     void setup()
@@ -568,11 +579,46 @@ struct Visualization
         //     _render_window->SetOffScreenRendering(true);
         // }
 
-        // vtkNew<vtkCallbackCommand> render_callback;
-        // render_callback->SetCallback(GraphicsScene::renderCallback);
-        // render_callback->SetClientData(this);
+        vtkNew<vtkCallbackCommand> render_callback;
+        render_callback->SetCallback(Visualization::renderCallback);
+        render_callback->SetClientData(this);
         _interactor->Initialize();
-        // _interactor->AddObserver(vtkCommand::TimerEvent, render_callback);
-        // _interactor->CreateRepeatingTimer(5);
+        _interactor->AddObserver(vtkCommand::TimerEvent, render_callback);
+        _interactor->CreateRepeatingTimer(30);
+    }
+
+    static void renderCallback(vtkObject* /*caller*/, long unsigned int /*event_id*/, void* client_data, void* /*call_data*/)
+    {
+        Visualization* viz = static_cast<Visualization*>(client_data);
+        auto cur_time = std::chrono::high_resolution_clock::now();
+        Real t = std::chrono::duration_cast<std::chrono::nanoseconds>(cur_time - viz->_start_time).count() / 1.0e9;
+
+        Real max_t = 0;
+
+        for (unsigned i = 0; i < viz->_graphics_objects.size(); i++)
+        {
+            auto& obj = viz->_graphics_objects[i];
+
+            // find the latest q for the current t
+            while (viz->_frame_index[i]+1 < obj.ts.size() && t > obj.ts[viz->_frame_index[i]++]);
+
+            VecXr q = obj.qs[viz->_frame_index[i]];
+
+
+            obj._updatePolyData(obj.qs[viz->_frame_index[i]]);
+            max_t = std::max(max_t, obj.ts.back());
+        }
+
+        std::cout << "t: " << t << ", max_t: " << max_t << std::endl;
+
+        if (t > max_t + 3)
+        {
+            viz->_start_time = std::chrono::high_resolution_clock::now();
+            for (unsigned i = 0; i < viz->_graphics_objects.size(); i++)
+                viz->_frame_index[i] = 0;
+        }
+            
+
+        viz->_render_window->Render();
     }
 };

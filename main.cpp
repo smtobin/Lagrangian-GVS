@@ -44,10 +44,14 @@ int main()
 
     Real h = 0.02;
     std::vector<VecXr> qs = robot1.simulateRobot(200, h, false, 1e-8);  // without C
+    std::vector<Real> ts(qs.size());
+    for (unsigned i = 0; i < ts.size(); i++)
+        ts[i] = i*h;
+
     // robot2.simulateRobot(200, true, 1e-8);   // with C
 
     Visualization viz;
-    viz.addGraphicsObject(&robot1, 30);
+    viz.addGraphicsObject(&robot1, 30, qs, ts);
     viz.setup();
     viz.displayWindow();
     viz.interactorStart();
