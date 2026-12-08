@@ -10,23 +10,44 @@
 
 struct ImplicitMidpointOutput
 {
-    unsigned n;
-    VecXr q;
-    VecXr qdot;
-    Real t;
-    ContinuumRobotState tip_state;
-    unsigned iter_to_convergence;
+    unsigned n;                         // number of states in q and qdot
+    VecXr q;                            // converged generalized coordinates
+    VecXr qdot;                         // converged generalized coordinates time derivative
+    Real t;                             // current time
+    ContinuumRobotState tip_state;      // converged integrated quantities at the tip
+    unsigned iter_to_convergence;       // iterations required to converge
 };
 
 struct ImplicitMidpointOutputChristoffel
 {
-    unsigned n;
-    VecXr q;
-    VecXr qdot;
-    Real t;
-    ContinuumRobotStateChristoffel tip_state;
-    unsigned iter_to_convergence;
+    unsigned n;                                 // number of states in q and qdot
+    VecXr q;                                    // converged generalized coordinates
+    VecXr qdot;                                 // converged generalized coordinates derivative
+    Real t;                                     // current time
+    ContinuumRobotStateChristoffel tip_state;   // converged integrated quantities at the tip
+    unsigned iter_to_convergence;               // iterations required to converge
 };
+
+/////////////////////////////////////////////////////////////////////////////////////
+
+struct IntegrationParams
+{
+    Real t;         // current time
+    VecXr q;        // current generalized coordinates
+    VecXr qdot;     // current generalized coordinate time derivatives
+};
+
+
+/////////////////////////////////////////////////////////////////////////////////////
+
+struct Tendon
+{
+    Real s_end;                             // tendon attachment point
+    std::function<Vec3r(Real)> r;           // evaluates r(s) where r = [x, y, 0], attachment point in the cross-section
+    std::function<Vec3r(Real)> r_prime;     // evaluates r'(s)
+    std::function<Real(Real)> tau;          // evaluates tau(t), the tendon tension at time t
+};
+
 
 /////////////////////////////////////////////////////////////////////////////////////
 
@@ -70,6 +91,9 @@ struct ContinuumRobot
 
     /** Stiffness matrix - constant, integrated once at the beginning. */
     MatXr _K;
+
+    /** Tendons actuating the robot */
+    std::vector<Tendon> _tendons;
 
     /** Pre-computed things for integration along length of robot. */
     ContinuumRobotState _state0;
@@ -133,13 +157,17 @@ public:
         });
     }
 
-    ContinuumRobotState dynamicsODE(Real s, const ContinuumRobotState& state)
+    ContinuumRobotState dynamicsODE(Real s, const ContinuumRobotState& state, const IntegrationParams& params)
     {
+        VecXr q = params.q;
+        VecXr qdot = params.qdot;
+        Real t = params.t;
+
         StrainBasisMat Phi = _strain_basis(s);
-        Vec6r xi = Phi*_q + _xi_star;
-        Vec6r xidot = Phi*_qdot;
+        Vec6r xi = Phi*q + _xi_star;
+        Vec6r xidot = Phi*qdot;
         Mat6r adxi = Math::se3_ad(xi);
-        Vec6r V = state.J*_qdot;
+        Vec6r V = state.J*qdot;
         Mat6r adV = Math::se3_ad(V);
 
         Mat3r R = state.T.block<3,3>(0,0);
@@ -151,7 +179,30 @@ public:
         MatXr Mp = state.J.transpose() * _Md * state.J;
         Vec6r ap = adV*xidot - adxi*state.a;
         VecXr cp = state.J.transpose() * (_Md*state.a - adV.transpose() * _Md * V);
-        VecXr Qp = state.J.transpose() * wb;
+        VecXr Qe_p = state.J.transpose() * wb;
+
+        // generalized force from tendons
+        VecXr Qa_p = VecXr::Zero(Qe_p.size());
+        for (const auto& tendon : _tendons)
+        {
+            if (s > tendon.s_end)
+                continue;
+            
+            Vec3r r = tendon.r(s);
+            Vec3r rp = tendon.r_prime(s);
+            Real tau = tendon.tau(t);
+
+            Vec3r t = rp + xi.block<3,1>(0,0) - Math::so3_hat(r) * xi.block<3,1>(3,0);
+            Real tn = t.norm();
+            if (tn < 1e-10)
+                continue;
+
+            Vec3r t_dir = t / tn;
+            Vec6r I_ri_t_dir;
+            I_ri_t_dir.block<3,1>(0,0) = t_dir;
+            I_ri_t_dir.block<3,1>(3,0) = Math::so3_hat(r) * t_dir;
+            Qa_p += -tau * Phi.transpose() * I_ri_t_dir;
+        }
 
         Vec3r p = state.T.block<3,1>(0,3);
         Vec6r xi_diff = xi - _xi_star;
@@ -166,7 +217,7 @@ public:
             ap,
             Mp,
             cp,
-            Qp,
+            Qe_p + Qa_p,
             PEp,
             KEp
         };
@@ -174,14 +225,18 @@ public:
         return derivative;
     }
 
-    ContinuumRobotStateChristoffel dynamicsODEChristoffel(Real s, const ContinuumRobotStateChristoffel& state)
+    ContinuumRobotStateChristoffel dynamicsODEChristoffel(Real s, const ContinuumRobotStateChristoffel& state, const IntegrationParams& params)
     {
+        VecXr q = params.q;
+        VecXr qdot = params.qdot;
+        Real t = params.t;
+
         StrainBasisMat Phi = _strain_basis(s);
-        Vec6r xi = Phi*_q + _xi_star;
-        Vec6r xidot = Phi*_qdot;
+        Vec6r xi = Phi*q + _xi_star;
+        Vec6r xidot = Phi*qdot;
         Mat6r adxi = Math::se3_ad(xi);
         Mat6r adxidot = Math::se3_ad(xidot);
-        Vec6r V = state.J*_qdot;
+        Vec6r V = state.J*qdot;
         Mat6r adV = Math::se3_ad(V);
         Mat6r adbarMV = Math::se3_adbar(_Md*V);
 
@@ -194,7 +249,30 @@ public:
         MatXr Mp = state.J.transpose() * _Md * state.J;
         StrainBasisMat Ap = adV*Phi - adxidot*state.J - adxi*state.A;
         MatXr Cp = 0.5*state.J.transpose() * (_Md*state.A - adV.transpose()*_Md*state.J + adbarMV*state.J);
-        VecXr Qp = state.J.transpose() * wb;
+        VecXr Qe_p = state.J.transpose() * wb;
+
+        // generalized force from tendons
+        VecXr Qa_p = VecXr::Zero(Qe_p.size());
+        for (const auto& tendon : _tendons)
+        {
+            if (s > tendon.s_end)
+                continue;
+
+            Vec3r r = tendon.r(s);
+            Vec3r rp = tendon.r_prime(s);
+            Real tau = tendon.tau(t);
+
+            Vec3r t = rp + xi.block<3,1>(0,0) - Math::so3_hat(r) * xi.block<3,1>(3,0);
+            Real tn = t.norm();
+            if (tn < 1e-10)
+                continue;
+
+            Vec3r t_dir = t / tn;
+            Vec6r I_ri_t_dir;
+            I_ri_t_dir.block<3,1>(0,0) = t_dir;
+            I_ri_t_dir.block<3,1>(3,0) = Math::so3_hat(r) * t_dir;
+            Qa_p += -tau * Phi.transpose() * I_ri_t_dir;
+        }
 
         Vec3r p = state.T.block<3,1>(0,3);
         Vec6r xi_diff = xi - _xi_star;
@@ -209,7 +287,7 @@ public:
             Ap,
             Mp,
             Cp,
-            Qp,
+            Qe_p + Qa_p,
             PEp,
             KEp
         };
@@ -219,9 +297,10 @@ public:
 
     ImplicitMidpointOutput implicitMidpointStep(const VecXr& qk, const VecXr& qdk, Real tk, Real h, Real tol=1e-4)
     {
-        /** TODO: (11/02/26) Make this function NOT change _q and _qdot. I think q and qd should be constant params given to dynamics ODE. */
-        _q = qk + h/2*qdk;
-        _qdot = qdk;
+        IntegrationParams params;
+        params.q = qk + h/2*qdk;
+        params.qdot = qdk;
+        params.t = tk + h/2;
 
         ImplicitMidpointOutput midpoint_output;
 
@@ -229,8 +308,11 @@ public:
         for (unsigned j = 0; j < MAX_ITER; j++)
         {
             // integrate ODE to get state along robot
-            std::vector<ContinuumRobotState> output = 
-                Math::RK4<ContinuumRobotState>(_state0, _s_ips, [this](Real s, const ContinuumRobotState& state) {return this->dynamicsODE(s, state);});
+            std::vector<ContinuumRobotState> output = Math::RK4<ContinuumRobotState, IntegrationParams>(
+                _state0, _s_ips, params,
+                [this](Real s, const ContinuumRobotState& state, const IntegrationParams& params) {return this->dynamicsODE(s, state, params);}
+            );
+
             const ContinuumRobotState& end = output.back();
 
             MatXr H = 2.0/h * end.M + h/2.0*_K;
@@ -239,11 +321,12 @@ public:
             VecXr qd_new = H.partialPivLu().solve(b);
             VecXr q_new = qk + h/2.0*qd_new;
 
-            Real qnorm = (q_new - _q).norm()/_n;
-            Real qdnorm = (qd_new - _qdot).norm()/_n;
+            Real qnorm = (q_new - params.q).norm()/_n;
+            Real qdnorm = (qd_new - params.qdot).norm()/_n;
 
-            _q = q_new;
-            _qdot = qd_new;
+            params.q = q_new;
+            params.qdot = qd_new;
+
             midpoint_output.iter_to_convergence = j;
             midpoint_output.tip_state = end;
             if (qnorm < tol && qdnorm < tol)
@@ -251,8 +334,8 @@ public:
         }
 
         midpoint_output.n = _n;
-        midpoint_output.q = 2*_q - qk;
-        midpoint_output.qdot = 2*_qdot - qdk;
+        midpoint_output.q = 2*params.q - qk;
+        midpoint_output.qdot = 2*params.qdot - qdk;
         midpoint_output.t = tk + h;
 
         return midpoint_output;
@@ -260,9 +343,10 @@ public:
 
     ImplicitMidpointOutputChristoffel implicitMidpointStepChristoffel(const VecXr& qk, const VecXr& qdk, Real tk, Real h, Real tol=1e-4)
     {
-        /** TODO: (11/02/26) Make this function NOT change _q and _qdot. I think q and qd should be constant params given to dynamics ODE. */
-        _q = qk + h/2*qdk;
-        _qdot = qdk;
+        IntegrationParams params;
+        params.q = qk + h/2*qdk;
+        params.qdot = qdk;
+        params.t = tk + h/2;
 
         ImplicitMidpointOutputChristoffel midpoint_output;
 
@@ -270,23 +354,25 @@ public:
         for (unsigned j = 0; j < MAX_ITER; j++)
         {
             // integrate ODE to get state along robot
-            std::vector<ContinuumRobotStateChristoffel> output = 
-                Math::RK4<ContinuumRobotStateChristoffel>(_state0_C, _s_ips, [this](Real s, const ContinuumRobotStateChristoffel& state) 
-                {return this->dynamicsODEChristoffel(s, state);});
+            std::vector<ContinuumRobotStateChristoffel> output = Math::RK4<ContinuumRobotStateChristoffel, IntegrationParams>(
+                _state0_C, _s_ips, params,
+                [this](Real s, const ContinuumRobotStateChristoffel& state, const IntegrationParams& params) {return this->dynamicsODEChristoffel(s, state, params);}
+            );
 
             const ContinuumRobotStateChristoffel& end = output.back();
 
             MatXr H = 2.0/h * end.M + 2*end.C + h/2.0*_K;
-            VecXr b = 2.0/h * end.M * qdk + end.C*_qdot - _K*qk + end.Q;
+            VecXr b = 2.0/h * end.M * qdk + end.C*params.qdot - _K*qk + end.Q;
 
             VecXr qd_new = H.partialPivLu().solve(b);
             VecXr q_new = qk + h/2.0*qd_new;
 
-            Real qnorm = (q_new - _q).norm()/_n;
-            Real qdnorm = (qd_new - _qdot).norm()/_n;
+            Real qnorm = (q_new - params.q).norm()/_n;
+            Real qdnorm = (qd_new - params.qdot).norm()/_n;
 
-            _q = q_new;
-            _qdot = qd_new;
+            params.q = q_new;
+            params.qdot = qd_new;
+
             midpoint_output.iter_to_convergence = j;
             midpoint_output.tip_state = end;
             if (qnorm < tol && qdnorm < tol)
@@ -294,8 +380,8 @@ public:
         }
 
         midpoint_output.n = _n;
-        midpoint_output.q = 2*_q - qk;
-        midpoint_output.qdot = 2*_qdot - qdk;
+        midpoint_output.q = 2*params.q - qk;
+        midpoint_output.qdot = 2*params.qdot - qdk;
         midpoint_output.t = tk + h;
 
         return midpoint_output;
@@ -347,10 +433,10 @@ public:
         double elapsed_ms = std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count()/1.0e6;
         std::cout << "Simulating " << num_steps << " steps with tolerance " << tol << " took " << elapsed_ms << " ms." << std::endl;
 
-        // for (unsigned i = 0; i < num_steps; i++)
-        // {
-        //     std::cout << "KE " << i << ": " << KEs[i] << std::endl;
-        // }
+        for (unsigned i = 0; i < num_steps; i++)
+        {
+            std::cout << "KE " << i << ": " << KEs[i] << std::endl;
+        }
 
         return qs;
     }
