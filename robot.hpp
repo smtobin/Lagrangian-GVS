@@ -37,6 +37,13 @@ struct IntegrationParams
     VecXr qdot;     // current generalized coordinate time derivatives
 };
 
+struct ControlTimeIntegrationParams
+{
+    std::function<VecXr(Real)> desired_trajectory;  // function that returns the desired joint-space trajectory. Returns (q_des, qd_des, qdd_des) in one vector, (3Nx1)
+    MatXr Lambda;   // SPD gain matrix
+    MatXr Kgain;    // SPD gain matrix
+};
+
 
 /////////////////////////////////////////////////////////////////////////////////////
 
@@ -98,6 +105,7 @@ struct ContinuumRobot
     /** Pre-computed things for integration along length of robot. */
     ContinuumRobotState _state0;
     ContinuumRobotStateChristoffel _state0_C;
+    ContinuumRobotStateControlChristoffel _state0_control;
     std::vector<Real> _s_ips;
 
 public:
@@ -119,6 +127,7 @@ public:
         , _n(n)
         , _state0(n)
         , _state0_C(n)
+        , _state0_control(n, tendons.size())
         , _s_ips(30)
     {
         // initialize diagonal mass matrix
@@ -296,6 +305,113 @@ public:
         return derivative;
     }
 
+    ContinuumRobotStateControlChristoffel dynamicsODEControl(Real s, const ContinuumRobotStateControlChristoffel& state, const IntegrationParams& params)
+    {
+        VecXr q = params.q;
+        VecXr qdot = params.qdot;
+        Real t = params.t;
+
+        StrainBasisMat Phi = _strain_basis(s);
+        Vec6r xi = Phi*q + _xi_star;
+        Vec6r xidot = Phi*qdot;
+        Mat6r adxi = Math::se3_ad(xi);
+        Mat6r adxidot = Math::se3_ad(xidot);
+        Vec6r V = state.J*qdot;
+        Mat6r adV = Math::se3_ad(V);
+        Mat6r adbarMV = Math::se3_adbar(_Md*V);
+
+        Mat3r R = state.T.block<3,3>(0,0);
+        Vec6r wb = Vec6r::Zero();
+        wb.head<3>() = R.transpose() * _a_grav * _rho * _area;
+
+        Mat4r Tp = state.T * Math::se3_hat(xi);
+        StrainBasisMat Jp = Phi - adxi*state.J;
+        MatXr Mp = state.J.transpose() * _Md * state.J;
+        StrainBasisMat Ap = adV*Phi - adxidot*state.J - adxi*state.A;
+        MatXr Cp = 0.5*state.J.transpose() * (_Md*state.A - adV.transpose()*_Md*state.J + adbarMV*state.J);
+        VecXr Qe_p = state.J.transpose() * wb;
+
+        MatXr Sp = MatXr::Zero(_n, _tendons.size());
+        for (unsigned ti = 0; ti < _tendons.size(); ti++)
+        {
+            const Tendon& tendon = _tendons[ti];
+            if (s > tendon.s_end)
+                continue;
+            
+            Vec3r r = tendon.r(s);
+            Vec3r rp = tendon.r_prime(s);
+
+            Vec3r t = rp + xi.block<3,1>(0,0) - Math::so3_hat(r) * xi.block<3,1>(3,0);
+            Real tn = t.norm();
+            if (tn < 1e-10)
+                continue;
+
+            Vec3r t_dir = t / tn;
+            Vec6r I_ri_t_dir;
+            I_ri_t_dir.block<3,1>(0,0) = t_dir;
+            I_ri_t_dir.block<3,1>(3,0) = Math::so3_hat(r) * t_dir;
+            Sp.col(ti) = -Phi.transpose() * I_ri_t_dir;
+        }
+
+        Vec3r p = state.T.block<3,1>(0,3);
+        Vec6r xi_diff = xi - _xi_star;
+        Real PEp = 0.5*xi_diff.transpose() * _Kd * xi_diff;
+        PEp += _rho * _area * p.dot(_a_grav);
+        Real KEp = 0.5*V.transpose()*_Md*V;
+
+        ContinuumRobotStateControlChristoffel derivative {
+            state.n,
+            state.n_tendons,
+            Tp,
+            Jp,
+            Ap,
+            Mp,
+            Cp,
+            Qe_p,
+            Sp,
+            PEp,
+            KEp
+        };
+
+        return derivative;
+    }
+
+    VecXr controlTimeDerivative(Real t, const VecXr& q_qdot, const ControlTimeIntegrationParams& params)
+    {
+        VecXr q = q_qdot(Eigen::seqN(0,_n));
+        VecXr qdot = q_qdot(Eigen::seqN(_n, _n));
+
+        IntegrationParams int_params;
+        int_params.q = q;
+        int_params.qdot = qdot;
+        int_params.t = t;
+
+        std::vector<ContinuumRobotStateControlChristoffel> output = Math::RK4<ContinuumRobotStateControlChristoffel, IntegrationParams>(
+            _state0_control, _s_ips, int_params,
+            [this](Real s, const ContinuumRobotStateControlChristoffel& state, const IntegrationParams& int_params) { return this->dynamicsODEControl(s, state, int_params); }
+        );
+        const ContinuumRobotStateControlChristoffel& end = output.back();
+
+
+        VecXr desired_traj = params.desired_trajectory(t);
+        VecXr q_des = desired_traj(Eigen::seqN(0, _n));
+        VecXr qd_des = desired_traj(Eigen::seqN(_n, _n));
+        VecXr qdd_des = desired_traj(Eigen::seqN(2*_n, _n));
+
+        VecXr v = qd_des - params.Lambda*(q - q_des);
+        VecXr a = qdd_des - params.Lambda*(qdot - qd_des);
+        VecXr rc = (qdot - qd_des) + params.Lambda*(q - q_des);
+
+        VecXr tau = end.S.partialPivLu().solve(end.M*a + end.C*v + _K*q - params.Kgain*rc - end.Q);
+        VecXr qdd = end.M.partialPivLu().solve(-end.C*qdot - _K*q + end.Q + end.S*tau);
+
+        VecXr qd_qdd = VecXr::Zero(2*_n);
+        qd_qdd(Eigen::seqN(0, _n)) = qdot;
+        qd_qdd(Eigen::seqN(_n, _n)) = qdd;
+        return qd_qdd;
+    }
+
+
     ImplicitMidpointOutput implicitMidpointStep(const VecXr& qk, const VecXr& qdk, Real tk, Real h, Real tol=1e-4)
     {
         IntegrationParams params;
@@ -442,6 +558,26 @@ public:
         return qs;
     }
 
+    std::vector<VecXr> simulateRobotControl(unsigned num_steps, Real h, const ControlTimeIntegrationParams& params, bool use_christoffel=false, Real tol=1e-4)
+    {
+        std::vector<Real> ts(num_steps+1);
+        for (unsigned i = 0; i < ts.size(); i++)
+            ts[i] = i*h;
 
+        VecXr q_qd0 = VecXr::Zero(2*_n);
+        q_qd0(Eigen::seqN(0, _n)) = _q;
+        q_qd0(Eigen::seqN(_n, _n)) = _qdot;
+        std::vector<VecXr> output = Math::RK4<VecXr, ControlTimeIntegrationParams>(q_qd0, ts, params,
+            [this](Real t, const VecXr& state, const ControlTimeIntegrationParams& params) { return this->controlTimeDerivative(t, state, params); }
+        );
+        
+        std::vector<VecXr> qs(output.size());
+        for (unsigned i = 0; i < output.size(); i++)
+        {
+            qs[i] = output[i](Eigen::seqN(0, _n));
+        }
+
+        return qs;
+    }
 
 };

@@ -706,7 +706,7 @@ struct Visualization
             max_t = std::max(max_t, obj.ts.back());
         }
 
-        std::cout << "t: " << t << ", max_t: " << max_t << std::endl;
+        // std::cout << "t: " << t << ", max_t: " << max_t << std::endl;
 
         if (t > max_t + 3)
         {

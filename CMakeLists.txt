@@ -26,10 +26,18 @@ if (NOT VTK_FOUND)
   message(FATAL_ERROR "Unable to find the VTK build folder.")
 endif()
 
-add_executable(Run main.cpp)
-target_link_libraries(Run Eigen3::Eigen ${VTK_LIBRARIES})
+add_executable(RunForwardDynamics run_forward_dynamics.cpp)
+target_link_libraries(RunForwardDynamics Eigen3::Eigen ${VTK_LIBRARIES})
+
+add_executable(RunControl run_control.cpp)
+target_link_libraries(RunControl Eigen3::Eigen ${VTK_LIBRARIES})
 
 vtk_module_autoinit(
-  TARGETS Run
+  TARGETS RunForwardDynamics
+  MODULES ${VTK_LIBRARIES}
+)
+
+vtk_module_autoinit(
+  TARGETS RunControl
   MODULES ${VTK_LIBRARIES}
 )

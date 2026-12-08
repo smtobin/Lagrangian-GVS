@@ -65,7 +65,7 @@ int main()
     for (unsigned i = 0; i < ts.size(); i++)
         ts[i] = i*h;
 
-    // robot2.simulateRobot(200, true, 1e-8);   // with C
+    robot2.simulateRobot(200, h, true, 1e-8);   // with C
 
     Visualization viz;
     viz.addGraphicsObject(&robot1, 30, qs, ts);

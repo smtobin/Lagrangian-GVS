@@ -202,3 +202,115 @@ std::ostream& operator<<(std::ostream& os, const ContinuumRobotStateChristoffel&
 
     return os;
 }
+
+
+//////////////////////////////////////////////////////////////////////////////////////////////////
+
+/** Integration state along length of robot.
+ * No Christoffel-consistent C, but the actuation matrix S(q).
+ */
+struct ContinuumRobotStateControlChristoffel
+{
+    /** Number of generalized coordinates */
+    unsigned n;
+    /** Numer of tendons */
+    unsigned n_tendons;
+    /** Pose */
+    Mat4r T;
+    /** Pose Jacobian (6xn) */
+    StrainBasisMat J;
+    /** dJdot qdot / dqdot (6xn) */
+    StrainBasisMat A;
+    /** Mass matrix (nxn) */
+    MatXr M;
+    /** Christoffel-consistent Coriolis matrix, (nxn) */
+    MatXr C;
+    /** Generalized force (nx1) */
+    VecXr Q;
+    /** Actuation matrix (n x n_tendons) */
+    MatXr S;
+    /** Potential energy */
+    Real PE;
+    /** Kinetic energy */
+    Real KE;
+
+    ContinuumRobotStateControlChristoffel() = default;
+
+    ContinuumRobotStateControlChristoffel(unsigned n_, unsigned n_tendons_)
+    {
+        n = n_;
+        n_tendons = n_tendons_;
+        T = Mat4r::Identity();
+        J = StrainBasisMat::Zero(6, n);
+        A = StrainBasisMat::Zero(6, n);
+        M = MatXr::Zero(n, n);
+        C = MatXr::Zero(n, n);
+        Q = VecXr::Zero(n);
+        S = MatXr::Zero(n, n_tendons);
+        PE = 0;
+        KE = 0;
+    }
+
+    ContinuumRobotStateControlChristoffel(
+        unsigned n_,
+        unsigned n_tendons_,
+        const Mat4r& T_,
+        const StrainBasisMat& J_,
+        const StrainBasisMat& A_,
+        const MatXr& M_,
+        const MatXr& C_,
+        const VecXr& Q_,
+        const MatXr& S_,
+        Real PE_,
+        Real KE_)
+        : n(n_), n_tendons(n_tendons_), T(T_), J(J_), A(A_),
+        M(M_), C(C_), Q(Q_), S(S_), PE(PE_), KE(KE_)
+    {}
+
+    /** Overload operators for integration with RK4 */
+    ContinuumRobotStateControlChristoffel operator+(const ContinuumRobotStateControlChristoffel& o) const
+    {
+        assert(n == o.n);
+        return { n, n_tendons, T + o.T, J + o.J, A + o.A, M + o.M, C + o.C, Q + o.Q, S + o.S, PE + o.PE, KE + o.KE };
+    }
+
+    ContinuumRobotStateControlChristoffel operator-(const ContinuumRobotStateControlChristoffel& o) const
+    {
+        assert(n == o.n);
+        return { n, n_tendons, T - o.T, J - o.J, A - o.A, M - o.M, C - o.C, Q - o.Q, S - o.S, PE - o.PE, KE - o.KE };
+    }
+
+    ContinuumRobotStateControlChristoffel operator*(Real s) const
+    {
+        return { n, n_tendons, s*T, s*J, s*A, s*M, s*C, s*Q, s*S, s*PE, s*KE };
+    }
+
+    ContinuumRobotStateControlChristoffel operator/(Real s) const
+    {
+        return { n, n_tendons, T/s, J/s, A/s, M/s, C/s, Q/s, S/s, PE/s, KE/s };
+    }
+};
+
+ContinuumRobotStateControlChristoffel operator*(Real s, const ContinuumRobotStateControlChristoffel& state)
+{
+    return state*s;
+}
+
+std::ostream& operator<<(std::ostream& os, const ContinuumRobotStateControlChristoffel& state)
+{
+    os << "ContinuumRobotState {\n"
+       << "  n  = " << state.n << "\n"
+       << "  n_tendons = " << state.n_tendons << "\n"
+       << "  T  =\n" << state.T << "\n"
+       << "  J  =\n" << state.J << "\n"
+       << "  A  =\n" << state.A << "\n"
+       << "  M  =\n" << state.M << "\n"
+       << "  C  =\n" << state.C << "\n"
+       << "  Q  =\n" << state.Q.transpose() << "\n"
+       << "  S  =\n" << state.S << "\n"
+       << "  PE = " << state.PE << "\n"
+       << "  KE = " << state.KE << "\n"
+       << "}";
+
+    return os;
+}
