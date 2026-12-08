@@ -5,12 +5,12 @@
 int main()
 {
     // robot parameters
-    Real r = 1e-3;
+    Real r = 0.1;
     Real L = 1;
-    Vec6r xi_star(0, 0, 1, 1, 0, 0);
-    Real E = 60e9;
-    Real nu = 0.3;
-    Real rho = 6500;
+    Vec6r xi_star(0, 0, 1, 0, 0, 0);
+    Real E = 1e6;
+    Real nu = 0.4;
+    Real rho = 1000;
 
     // create strain basis
     unsigned n = 9;
@@ -29,6 +29,22 @@ int main()
         return Phi;
     };
     
+    // create tendons
+    Tendon tendon1;
+    tendon1.s_end = L/2;
+    tendon1.tau = [](Real t) { return 1000; };
+    tendon1.r = [&r](Real s) { return Vec3r(r, 0, 0); };
+    tendon1.r_prime = [](Real s) { return Vec3r::Zero(); };
+
+    Tendon tendon2;
+    tendon2.s_end = L;
+    tendon2.tau = [](Real t) { return 1000; };
+    tendon2.r = [&r](Real s) { return Vec3r(0, -r, 0); };
+    tendon2.r_prime = [](Real s) { return Vec3r::Zero(); };
+
+    std::vector<Tendon> tendons = {tendon1, tendon2};
+
+    // create robot
     ContinuumRobot robot1(
         r,
         L,
@@ -37,6 +53,7 @@ int main()
         nu,
         rho,
         strain_basis,
+        tendons,
         n
     );
 

@@ -101,7 +101,7 @@ struct ContinuumRobot
     std::vector<Real> _s_ips;
 
 public:
-    ContinuumRobot(Real r, Real L, const Vec6r& xi_star, Real E, Real nu, Real rho, StrainBasisFunc strain_basis, unsigned n)
+    ContinuumRobot(Real r, Real L, const Vec6r& xi_star, Real E, Real nu, Real rho, StrainBasisFunc strain_basis, const std::vector<Tendon>& tendons, unsigned n)
         : _r(r)
         , _L(L)
         , _area(M_PI*r*r)
@@ -115,6 +115,7 @@ public:
         , _rho(rho)
         , _a_grav(-9.81, 0, 0)
         , _strain_basis(strain_basis)
+        , _tendons(tendons)
         , _n(n)
         , _state0(n)
         , _state0_C(n)
