@@ -34,6 +34,8 @@
 #include <vtkTexture.h>
 #include <vtkTriangleFilter.h>
 #include <vtkCallbackCommand.h>
+#include <vtkTubeFilter.h>
+#include <vtkPolyLine.h>
 
 #include <vtkSequencePass.h>
 #include <vtkShadowMapBakerPass.h>
@@ -83,6 +85,9 @@ private:
     vtkSmartPointer<vtkPolyDataNormals> _vtk_poly_data_normals;
     vtkSmartPointer<vtkPolyDataMapper> _vtk_poly_data_mapper;
 
+    std::vector<vtkSmartPointer<vtkActor>> _tendon_actors;
+    std::vector<vtkSmartPointer<vtkPolyData>> _tendon_poly_data;
+
 public:
     ContinuumRobotGraphicsObject(ContinuumRobot* robot_, unsigned num_samples_, const std::vector<VecXr>& qs_, const std::vector<Real>& ts_)
         : robot(robot_)
@@ -114,13 +119,49 @@ public:
 
         data_mapper->SetInputConnection(normal_generator->GetOutputPort());
 
-        _generateInitialPolyData();
-
         _vtk_actor = vtkSmartPointer<vtkActor>::New();
         _vtk_actor->SetMapper(data_mapper);
+        _vtk_actor->GetProperty()->SetColor(1, 0, 0);
+        _vtk_actor->GetProperty()->SetInterpolationToPBR();
+
+        // tendons
+        _tendon_poly_data.resize(robot->_tendons.size());
+        _tendon_actors.resize(robot->_tendons.size());
+        for (unsigned i = 0; i < robot->_tendons.size(); i++)
+        {
+            _tendon_poly_data[i] = vtkSmartPointer<vtkPolyData>::New();
+            vtkNew<vtkTubeFilter> tube_filter;
+
+            tube_filter->SetInputData(_tendon_poly_data[i]);
+            tube_filter->SetRadius(robot->_r/10);          // Rod radius
+            tube_filter->SetNumberOfSides(12);    // Cylinder resolution
+            tube_filter->CappingOn();             // Close the ends
+            tube_filter->Update();
+
+            vtkNew<vtkPolyDataNormals> normal_generator;
+            normal_generator->SetInputConnection(tube_filter->GetOutputPort());
+            normal_generator->SetFeatureAngle(30.0);
+            normal_generator->SplittingOff();
+            normal_generator->ConsistencyOn();
+            normal_generator->ComputePointNormalsOn();
+            normal_generator->ComputeCellNormalsOff();
+            normal_generator->Update();
+
+            vtkNew<vtkPolyDataMapper> data_mapper;
+            data_mapper->SetInputConnection(normal_generator->GetOutputPort());
+            
+            _tendon_actors[i] = vtkSmartPointer<vtkActor>::New();
+            _tendon_actors[i]->SetMapper(data_mapper);
+            _tendon_actors[i]->GetProperty()->SetColor(0, 0, 0);
+            _tendon_actors[i]->GetProperty()->SetInterpolationToPBR();
+        }
+
+        // generate initial poly data
+        _generateInitialPolyData();
     }
 
     vtkSmartPointer<vtkActor> actor() { return _vtk_actor; }
+    const std::vector<vtkSmartPointer<vtkActor>>& tendonActors() { return _tendon_actors; }
 
     void _generateInitialPolyData()
     {
@@ -282,6 +323,36 @@ public:
         
         _vtk_poly_data->SetPoints(points);
         _vtk_poly_data->SetPolys(faces);
+
+        // tendons
+        for (unsigned ti = 0; ti < robot->_tendons.size(); ti++)
+        {
+            vtkNew<vtkPoints> points;
+            vtkNew<vtkPolyLine> polyLine;
+
+            const Tendon& tendon = robot->_tendons[ti];
+            for (unsigned si = 0; si < _s_ips.size(); si++)
+            {
+                Real s = _s_ips[si];
+                if (s > tendon.s_end)
+                    break;
+
+                Mat4r T = Ts[si];
+
+                Vec3r r = tendon.r(s);
+                Vec3r r_global = T.block<3,3>(0,0) * r + T.block<3,1>(0,3);
+                points->InsertNextPoint(r_global.data());
+
+                polyLine->GetPointIds()->InsertNextId(si);
+            }
+
+            vtkNew<vtkCellArray> lines;
+            lines->InsertNextCell(polyLine);
+
+            _tendon_poly_data[ti]->SetPoints(points);
+            _tendon_poly_data[ti]->SetLines(lines);
+        }
+        
     }
 
     void _updatePolyData(const VecXr& q)
@@ -373,8 +444,28 @@ public:
         }
 
         points->Modified();
-    }
 
+        // tendons
+        for (unsigned ti = 0; ti < robot->_tendons.size(); ti++)
+        {
+            vtkPoints* points = _tendon_poly_data[ti]->GetPoints();
+            const Tendon& tendon = robot->_tendons[ti];
+            for (unsigned si = 0; si < _s_ips.size(); si++)
+            {
+                Real s = _s_ips[si];
+                if (s > tendon.s_end)
+                    break;
+
+                Mat4r T = Ts[si];
+
+                Vec3r r = tendon.r(s);
+                Vec3r r_global = T.block<3,3>(0,0) * r + T.block<3,1>(0,3);
+                points->SetPoint(si, r_global.data());
+            }
+
+            points->Modified();
+        }
+    }
 };
 
 
@@ -421,11 +512,17 @@ struct Visualization
         for (auto& graphics_obj : _graphics_objects)
         {
             _renderer->AddActor(graphics_obj.actor());
+
+            const std::vector<vtkSmartPointer<vtkActor>>& tendon_actors = graphics_obj.tendonActors();
+            for (auto& tendon_actor : tendon_actors)
+            {
+                _renderer->AddActor(tendon_actor);
+            }
         }
         
 
         _renderer->SetBackground(0.8, 0.8, 0.8);
-        _renderer->SetAutomaticLightCreation(false);
+        _renderer->SetAutomaticLightCreation(true);
 
         // set camera to look at (0,0,0) from its current position
         _renderer->ResetCamera();

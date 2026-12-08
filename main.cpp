@@ -33,13 +33,13 @@ int main()
     Tendon tendon1;
     tendon1.s_end = L/2;
     tendon1.tau = [](Real t) { return 1000; };
-    tendon1.r = [&r](Real s) { return Vec3r(r, 0, 0); };
+    tendon1.r = [&r](Real s) { return Vec3r(1.1*r, 0, 0); };
     tendon1.r_prime = [](Real s) { return Vec3r::Zero(); };
 
     Tendon tendon2;
     tendon2.s_end = L;
     tendon2.tau = [](Real t) { return 1000; };
-    tendon2.r = [&r](Real s) { return Vec3r(0, -r, 0); };
+    tendon2.r = [&r](Real s) { return Vec3r(0, -1.1*r, 0); };
     tendon2.r_prime = [](Real s) { return Vec3r::Zero(); };
 
     std::vector<Tendon> tendons = {tendon1, tendon2};
