@@ -14,12 +14,21 @@ int main()
 
     // create strain basis
     unsigned n = 3;
-    StrainBasisFunc strain_basis = [](Real s)
+    StrainBasisFunc strain_basis = [L](Real s)
     {
         StrainBasisMat Phi(6, 3);
-        Phi.col(0) = Vec6r(0, 0, 0, 1, 0, 0);
-        Phi.col(1) = Vec6r(0, 0, 0, 0, 1, 0);
-        Phi.col(2) = Vec6r(0, 0, 0, 0, 0, 1);
+        if (s < L/2)
+        {
+            Phi.col(0) = Vec6r(0, 0, 0, 1, 0, 0);
+            Phi.col(1) = Vec6r(0, 0, 0, 0, 1, 0);
+            Phi.col(2) = Vec6r(0, 0, 0, 0, 0, 0);
+        }
+        else
+        {
+            Phi.col(0) = Vec6r(0, 0, 0, 0, 0, 0);
+            Phi.col(1) = Vec6r(0, 0, 0, 0, 0, 0);
+            Phi.col(2) = Vec6r(0, 0, 0, 0, 1, 0);
+        }
         return Phi;
     };
     
@@ -48,7 +57,17 @@ int main()
     ControlTimeIntegrationParams params;
     params.desired_trajectory = [n](Real t) {
         VecXr q_qd_qdd = VecXr::Zero(3*n);
-        q_qd_qdd(Eigen::seqN(0,3)) = Vec3r(0, 1, 0);
+        
+        Real A = 6;
+        Real w1 = 3;
+        Real w2 = 4;
+        Real w3 = 5;
+        Vec3r e1(1,0,0);
+        Vec3r e2(0,1,0);
+        Vec3r e3(0,0,1);
+        q_qd_qdd(Eigen::seqN(0,3)) = A*(std::sin(w1*t)*e1 + std::sin(w2*t)*e2 + std::sin(w3*t)*e3);
+        q_qd_qdd(Eigen::seqN(3,3)) = A*(w1*std::cos(w1*t)*e1 + w2*std::cos(w2*t)*e2 + w2*std::cos(w3*t)*e3);
+        q_qd_qdd(Eigen::seqN(6,3)) = -A*(w1*w1*std::sin(w1*t)*e1 + w2*w2*std::sin(w2*t)*e2 + w3*w3*std::sin(w3*t)*e3);
         return q_qd_qdd;
     };
     params.Lambda = 3*Mat3r::Identity();
@@ -68,7 +87,7 @@ int main()
     );
 
     Real h = 0.01;
-    std::vector<VecXr> qs = robot1.simulateRobotControl(2000, h, params, true, 1e-8);  // with Christoffel C
+    std::vector<VecXr> qs = robot1.simulateRobotControl(10000, h, params, true, 1e-8);  // with Christoffel C
     std::vector<Real> ts(qs.size());
     for (unsigned i = 0; i < ts.size(); i++)
         ts[i] = i*h;

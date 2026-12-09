@@ -402,7 +402,8 @@ public:
         VecXr a = qdd_des - params.Lambda*(qdot - qd_des);
         VecXr rc = (qdot - qd_des) + params.Lambda*(q - q_des);
 
-        VecXr tau = end.S.partialPivLu().solve(end.M*a + end.C*v + _K*q - params.Kgain*rc - end.Q);
+        VecXr RHS = end.M*a + end.C*v + _K*q - params.Kgain*rc - end.Q;
+        VecXr tau = end.S.partialPivLu().solve(RHS);
         VecXr qdd = end.M.partialPivLu().solve(-end.C*qdot - _K*q + end.Q + end.S*tau);
 
         VecXr qd_qdd = VecXr::Zero(2*_n);
