@@ -537,6 +537,73 @@ public:
         return midpoint_output;
     }
 
+    ImplicitMidpointOutputChristoffel implicitMidpointStepControlChristoffel(const VecXr& qk, const VecXr& qdk, Real tk, Real h, const ControlTimeIntegrationParams& time_params, Real tol=1e-4)
+    {
+        IntegrationParams params;
+        params.q = qk + h/2*qdk;
+        params.qdot = qdk;
+        params.t = tk + h/2;
+
+        ImplicitMidpointOutputChristoffel midpoint_output;
+
+        unsigned MAX_ITER = 1000;
+        for (unsigned j = 0; j < MAX_ITER; j++)
+        {
+            // integrate ODE to get state along robot
+            std::vector<ContinuumRobotStateControlChristoffel> output = Math::RK4<ContinuumRobotStateControlChristoffel, IntegrationParams>(
+                _state0_control, _s_ips, params,
+                [this](Real s, const ContinuumRobotStateControlChristoffel& state, const IntegrationParams& int_params) { return this->dynamicsODEControl(s, state, int_params); },
+                _s_ip_discontinuity_indices
+            );
+            const ContinuumRobotStateControlChristoffel& end = output.back();
+
+            // approximation: compute motor torque explicitly
+            VecXr desired_traj = time_params.desired_trajectory(params.t);
+            VecXr q_des = desired_traj(Eigen::seqN(0, _n));
+            VecXr qd_des = desired_traj(Eigen::seqN(_n, _n));
+            VecXr qdd_des = desired_traj(Eigen::seqN(2*_n, _n));
+
+            VecXr v = qd_des - time_params.Lambda*(params.q - q_des);
+            VecXr a = qdd_des - time_params.Lambda*(params.qdot - qd_des);
+            VecXr rc = (params.qdot - qd_des) + time_params.Lambda*(params.q - q_des);
+
+            VecXr RHS = end.M*a + end.C*v + _K*params.q - time_params.Kgain*rc - end.Q;
+            VecXr tau = end.S.partialPivLu().solve(RHS);
+            VecXr Q_tau = end.S*tau;
+
+            // solve implicit midpoint system
+            MatXr H = 2.0/h * end.M + 2*end.C + h/2.0*_K;
+            VecXr b = 2.0/h * end.M * qdk + end.C*params.qdot - _K*qk + end.Q + Q_tau;
+
+
+            // MatXr H = 2.0/h*end.M + end.C + h/2.0*_K;
+            // VecXr b = 2.0/h*end.M*qdk - end.C*qdk - h/2.0*_K*qdk - 2*_K*qk + 2*end.Q + 2*Q_tau;
+
+            VecXr qd_new = H.partialPivLu().solve(b);
+            VecXr q_new = qk + h/2.0*qd_new;
+
+            Real qnorm = (q_new - params.q).norm()/_n;
+            Real qdnorm = (qd_new - params.qdot).norm()/_n;
+
+            params.q = q_new;
+            params.qdot = qd_new;
+
+            midpoint_output.iter_to_convergence = j;
+            // midpoint_output.tip_state = end;
+            if (qnorm < tol && qdnorm < tol)
+                break;
+        }
+
+        midpoint_output.n = _n;
+        midpoint_output.q = 2*params.q - qk;
+        midpoint_output.qdot = 2*params.qdot - qdk;
+        midpoint_output.t = tk + h;
+
+        std::cout << "Iter to convergence: " << midpoint_output.iter_to_convergence << std::endl;
+
+        return midpoint_output;
+    }
+
     std::vector<VecXr> simulateRobot(unsigned num_steps, Real h, bool use_christoffel=false, Real tol=1e-4)
     {
         std::vector<VecXr> qs(num_steps+1);
@@ -591,7 +658,7 @@ public:
         return qs;
     }
 
-    std::vector<VecXr> simulateRobotControl(unsigned num_steps, Real h, const ControlTimeIntegrationParams& params, bool use_christoffel=false, Real tol=1e-4)
+    std::vector<VecXr> simulateRobotControl_RK4(unsigned num_steps, Real h, const ControlTimeIntegrationParams& params)
     {
         std::vector<Real> ts(num_steps+1);
         for (unsigned i = 0; i < ts.size(); i++)
@@ -600,9 +667,14 @@ public:
         VecXr q_qd0 = VecXr::Zero(2*_n);
         q_qd0(Eigen::seqN(0, _n)) = _q;
         q_qd0(Eigen::seqN(_n, _n)) = _qdot;
+
+        auto t1 = std::chrono::high_resolution_clock::now();
         std::vector<VecXr> output = Math::RK4<VecXr, ControlTimeIntegrationParams>(q_qd0, ts, params,
             [this](Real t, const VecXr& state, const ControlTimeIntegrationParams& params) { return this->controlTimeDerivative(t, state, params); }
         );
+        auto t2 = std::chrono::high_resolution_clock::now();
+        double elapsed_ms = std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count()/1.0e6;
+        std::cout << "Simulating " << num_steps << " steps with RK4 " << " took " << elapsed_ms << " ms." << std::endl;
         
         std::vector<VecXr> qs(output.size());
         for (unsigned i = 0; i < output.size(); i++)
@@ -612,5 +684,34 @@ public:
 
         return qs;
     }
+
+    std::vector<VecXr> simulateRobotControl_IMM(unsigned num_steps, Real h, const ControlTimeIntegrationParams& params, Real tol=1e-4)
+    {
+        std::vector<VecXr> qs(num_steps+1);
+        qs[0] = _q;
+
+        Real t = 0;
+
+        VecXr qk = _q;
+        VecXr qdk = _qdot;
+
+        auto t1 = std::chrono::high_resolution_clock::now();
+        for (unsigned i = 0; i < num_steps; i++)
+        {
+            ImplicitMidpointOutputChristoffel output = implicitMidpointStepControlChristoffel(qk, qdk, t, h, params, tol);
+            qk = output.q;
+            qdk = output.qdot;
+            t = output.t;
+
+            qs[i+1] = qk;
+        }
+        auto t2 = std::chrono::high_resolution_clock::now();
+        double elapsed_ms = std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count()/1.0e6;
+        std::cout << "Simulating " << num_steps << " steps with IMM with tolerance " << tol << " took " << elapsed_ms << " ms." << std::endl;
+
+        return qs;
+    }
+
+    
 
 };

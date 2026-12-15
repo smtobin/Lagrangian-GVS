@@ -90,20 +90,23 @@ int main()
         n
     );
 
-    Real h = 0.01;
-    std::vector<VecXr> qs = robot1.simulateRobotControl(1000, h, params, true, 1e-8);  // with Christoffel C
+    ContinuumRobot robot2 = robot1;
 
-    for (const auto& q : qs)
+    Real h = 0.01;
+    std::vector<VecXr> qs_rk4 = robot1.simulateRobotControl_RK4(100, h, params);
+    std::vector<VecXr> qs_imm = robot1.simulateRobotControl_IMM(100, h, params, 1e-8);
+
+    for (unsigned i = 0; i < qs_rk4.size(); i++)
     {
-        std::cout << q.transpose() << std::endl;
+        std::cout << "t=" << i*h << ", q_rk4=" << qs_rk4[i].transpose() << ", q_imm=" << qs_imm[i].transpose() << std::endl;
     }
 
-    std::vector<Real> ts(qs.size());
+    std::vector<Real> ts(qs_rk4.size());
     for (unsigned i = 0; i < ts.size(); i++)
         ts[i] = i*h;
 
     Visualization viz;
-    viz.addGraphicsObject(&robot1, 30, qs, ts);
+    viz.addGraphicsObject(&robot1, 30, qs_rk4, ts);
     viz.setup();
     viz.displayWindow();
     viz.interactorStart();
