@@ -47,12 +47,14 @@ int main()
     // create robot
     ContinuumRobot robot1(
         r,
+        0,
         L,
         xi_star,
         E,
         nu,
         rho,
         strain_basis,
+        {},
         tendons,
         n
     );

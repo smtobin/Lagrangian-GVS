@@ -5,11 +5,12 @@
 int main()
 {
     // robot parameters
-    Real r = 0.1;
+    Real r = 0.05;
+    Real ri = 0.04;
     Real L = 1;
     Vec6r xi_star(0, 0, 1, 0, 0, 0);
-    Real E = 1e6;
-    Real nu = 0.4;
+    Real E = 0.1e6;
+    Real nu = 0.3;
     Real rho = 1000;
 
     // create strain basis
@@ -17,7 +18,7 @@ int main()
     StrainBasisFunc strain_basis = [L](Real s)
     {
         StrainBasisMat Phi(6, 3);
-        if (s < L/2)
+        if (s <= L/2)
         {
             Phi.col(0) = Vec6r(0, 0, 0, 1, 0, 0);
             Phi.col(1) = Vec6r(0, 0, 0, 0, 1, 0);
@@ -31,6 +32,7 @@ int main()
         }
         return Phi;
     };
+    std::vector<Real> strain_basis_discontinuities = {L/2};
     
     // create tendons
     Tendon tendon1;
@@ -66,7 +68,7 @@ int main()
         Vec3r e2(0,1,0);
         Vec3r e3(0,0,1);
         q_qd_qdd(Eigen::seqN(0,3)) = A*(std::sin(w1*t)*e1 + std::sin(w2*t)*e2 + std::sin(w3*t)*e3);
-        q_qd_qdd(Eigen::seqN(3,3)) = A*(w1*std::cos(w1*t)*e1 + w2*std::cos(w2*t)*e2 + w2*std::cos(w3*t)*e3);
+        q_qd_qdd(Eigen::seqN(3,3)) = A*(w1*std::cos(w1*t)*e1 + w2*std::cos(w2*t)*e2 + w3*std::cos(w3*t)*e3);
         q_qd_qdd(Eigen::seqN(6,3)) = -A*(w1*w1*std::sin(w1*t)*e1 + w2*w2*std::sin(w2*t)*e2 + w3*w3*std::sin(w3*t)*e3);
         return q_qd_qdd;
     };
@@ -76,18 +78,26 @@ int main()
     // create robot
     ContinuumRobot robot1(
         r,
+        ri,
         L,
         xi_star,
         E,
         nu,
         rho,
         strain_basis,
+        strain_basis_discontinuities,
         tendons,
         n
     );
 
     Real h = 0.01;
-    std::vector<VecXr> qs = robot1.simulateRobotControl(10000, h, params, true, 1e-8);  // with Christoffel C
+    std::vector<VecXr> qs = robot1.simulateRobotControl(1000, h, params, true, 1e-8);  // with Christoffel C
+
+    for (const auto& q : qs)
+    {
+        std::cout << q.transpose() << std::endl;
+    }
+
     std::vector<Real> ts(qs.size());
     for (unsigned i = 0; i < ts.size(); i++)
         ts[i] = i*h;

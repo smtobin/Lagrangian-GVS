@@ -61,7 +61,8 @@ struct Tendon
 struct ContinuumRobot
 {
     /** Geometric properties */
-    Real _r;        // radius
+    Real _r;        // outer radius
+    Real _ri;       // inner radius of tube (=0 if not a tube)
     Real _L;        // length
     Real _area;     // cross-sectional area
     Real _Ixx;      // second moment of area, x component
@@ -107,28 +108,33 @@ struct ContinuumRobot
     ContinuumRobotStateChristoffel _state0_C;
     ContinuumRobotStateControlChristoffel _state0_control;
     std::vector<Real> _s_ips;
+    std::vector<unsigned> _s_ip_discontinuity_indices;
 
 public:
-    ContinuumRobot(Real r, Real L, const Vec6r& xi_star, Real E, Real nu, Real rho, StrainBasisFunc strain_basis, const std::vector<Tendon>& tendons, unsigned n)
+    ContinuumRobot(
+        Real r, Real ri, Real L, const Vec6r& xi_star,
+        Real E, Real nu, Real rho,
+        StrainBasisFunc strain_basis, const std::vector<Real>& strain_basis_discontinuities,
+        const std::vector<Tendon>& tendons, unsigned n)
         : _r(r)
+        , _ri(ri)
         , _L(L)
-        , _area(M_PI*r*r)
-        , _Ixx(M_PI*r*r*r*r/4.0)
+        , _area(M_PI*(r*r - ri*ri))
+        , _Ixx(M_PI*(r*r*r*r - ri*ri*ri*ri)/4.0)
         , _Iyy(_Ixx)
-        , _Izz(_Ixx)
+        , _Izz(2*_Ixx)
         , _xi_star(xi_star)
         , _E(E)
         , _nu(nu)
-        , _G(E/(2*(1+nu)))
+        , _G(E/(2.0*(1.0+nu)))
         , _rho(rho)
-        , _a_grav(-9.81, 0, 0)
+        , _a_grav(0, 0, 0)
         , _strain_basis(strain_basis)
         , _tendons(tendons)
         , _n(n)
         , _state0(n)
         , _state0_C(n)
         , _state0_control(n, tendons.size())
-        , _s_ips(30)
     {
         // initialize diagonal mass matrix
         _Md = Mat6r::Zero();
@@ -141,11 +147,35 @@ public:
         _q = VecXr::Zero(_n);
         _qdot = VecXr::Zero(_n);
 
-        // initialize integration points for integration along robot length
-        for (unsigned i = 0; i < _s_ips.size(); i++)
+        // initialize integration points, accounting for discontinuities
+        std::vector<Real> boundaries = {0.0};
+        boundaries.insert(boundaries.end(), strain_basis_discontinuities.begin(), strain_basis_discontinuities.end());
+        boundaries.push_back(_L);
+        // sort boundaries
+        std::sort(boundaries.begin(), boundaries.end());
+
+        // generate integration points and discontinuity boundaries
+        _s_ips.clear();
+        unsigned N = 20; // number of intervals per smooth segment
+        for (unsigned j = 0; j < boundaries.size() - 1; j++)
         {
-            _s_ips[i] = Real(i) / Real(_s_ips.size() - 1) * _L;
+            Real s_start = boundaries[j];
+            Real s_end = boundaries[j+1];
+
+            for (unsigned i = 0; i <= N; ++i)
+            {
+                // avoid duplicating boundary points
+                if (j > 0 && i == 0)
+                    continue;
+
+                Real s = s_start + Real(i) / Real(N) * (s_end - s_start);
+                _s_ips.push_back(s);
+            }
+
+            if (j != boundaries.size() - 2)
+                _s_ip_discontinuity_indices.push_back(_s_ips.size()-1);
         }
+
 
         // compute the stiffness matrix
         std::vector<MatXr> output = Math::RK4<MatXr>(MatXr::Zero(n,n), _s_ips, 
@@ -153,7 +183,7 @@ public:
                 StrainBasisMat Phi = _strain_basis(s);
                 MatXr Kp = Phi.transpose() * _Kd * Phi;
                 return Kp;
-            });
+            }, _s_ip_discontinuity_indices);
         _K = output.back();
     }
 
@@ -164,7 +194,7 @@ public:
             Vec6r xi = Phi*q + _xi_star;
             Mat4r Tp = Tcur * Math::se3_hat(xi);
             return Tp;
-        });
+        }, _s_ip_discontinuity_indices);
     }
 
     ContinuumRobotState dynamicsODE(Real s, const ContinuumRobotState& state, const IntegrationParams& params)
@@ -388,10 +418,10 @@ public:
 
         std::vector<ContinuumRobotStateControlChristoffel> output = Math::RK4<ContinuumRobotStateControlChristoffel, IntegrationParams>(
             _state0_control, _s_ips, int_params,
-            [this](Real s, const ContinuumRobotStateControlChristoffel& state, const IntegrationParams& int_params) { return this->dynamicsODEControl(s, state, int_params); }
+            [this](Real s, const ContinuumRobotStateControlChristoffel& state, const IntegrationParams& int_params) { return this->dynamicsODEControl(s, state, int_params); },
+            _s_ip_discontinuity_indices
         );
         const ContinuumRobotStateControlChristoffel& end = output.back();
-
 
         VecXr desired_traj = params.desired_trajectory(t);
         VecXr q_des = desired_traj(Eigen::seqN(0, _n));
@@ -428,7 +458,8 @@ public:
             // integrate ODE to get state along robot
             std::vector<ContinuumRobotState> output = Math::RK4<ContinuumRobotState, IntegrationParams>(
                 _state0, _s_ips, params,
-                [this](Real s, const ContinuumRobotState& state, const IntegrationParams& params) {return this->dynamicsODE(s, state, params);}
+                [this](Real s, const ContinuumRobotState& state, const IntegrationParams& params) {return this->dynamicsODE(s, state, params);},
+                _s_ip_discontinuity_indices
             );
 
             const ContinuumRobotState& end = output.back();
@@ -474,7 +505,8 @@ public:
             // integrate ODE to get state along robot
             std::vector<ContinuumRobotStateChristoffel> output = Math::RK4<ContinuumRobotStateChristoffel, IntegrationParams>(
                 _state0_C, _s_ips, params,
-                [this](Real s, const ContinuumRobotStateChristoffel& state, const IntegrationParams& params) {return this->dynamicsODEChristoffel(s, state, params);}
+                [this](Real s, const ContinuumRobotStateChristoffel& state, const IntegrationParams& params) {return this->dynamicsODEChristoffel(s, state, params);},
+                _s_ip_discontinuity_indices
             );
 
             const ContinuumRobotStateChristoffel& end = output.back();

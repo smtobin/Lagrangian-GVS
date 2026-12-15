@@ -1,7 +1,7 @@
 function GVS_model_control()
 
     function Phi=Strain_Modes(s)
-        if s<L/2
+        if s<=L/2
         Phi=[[0;0;0;1;0;0],...
              [0;0;0;0;1;0],...
              [0;0;0;0;0;0]];
@@ -162,7 +162,8 @@ function GVS_model_control()
         
         [q_des,qd_des,qdd_des]=desired_trajectory(t);
         
-        [S,X]=RK4(@DynamicsODE_with_Christoffel_C,0,L,x0,30);
+        [S1,X1]=RK4(@DynamicsODE_with_Christoffel_C,0,L/2-1e-10,x0,30);
+        [S,X] = RK4(@DynamicsODE_with_Christoffel_C,L/2+1e-10,L,X1(end,:),30);
         x=X(end,:);
         Tend=reshape(x(1:16),4,4);      x(1:16)=[];
         J=reshape(x(1:6*n),6,n);        x(1:6*n)=[];
@@ -199,7 +200,7 @@ L=1; % meters
 Area=pi*(rad^2-radi^2);
 Ixx=pi*(rad^4-radi^4)/4;
 Iyy=pi*(rad^4-radi^4)/4;
-Izz=pi*(rad^4-radi^4)/4;
+Izz=pi*(rad^4-radi^4)/2;
 E=.1e6; %Pa in range for silicone doi: 10.1088/1748-3190/ae6e83
 nu=0.3;
 G=E/(2*(1+nu)); %Pa
@@ -214,9 +215,15 @@ n_tendons=size(r0,2);
 Kd=diag([Area*G,Area*G,Area*E,E*Ixx,E*Iyy,G*Izz]);
 alpha=0.0;
 Md=diag([Area*rho,Area*rho,Area*rho,rho*Ixx,rho*Iyy,rho*Izz]);
-K_integrand=@(s,y) reshape(Strain_Modes(s).'*Kd*Strain_Modes(s),n*n,1);
-[~,Karray]=ode45(K_integrand,[0 L],zeros(n,n));
-K=reshape(Karray(end,:),n,n);
+function Kp = Kint(s, y)
+    Kp_mat = Strain_Modes(s).'*Kd*Strain_Modes(s);
+    Kp = reshape(Kp_mat,n*n,1);
+end
+K_integrand=@(s,y) Kint(s,y);
+options = odeset('RelTol',1e-12,'AbsTol',1e-14);  % tight tolerance to deal with discontinuity
+[~,Karray] = ode45(K_integrand, [0,L], zeros(n*n,1), options);
+% extract final stiffness matrix
+K = reshape(Karray(end,:), n, n);
 B=alpha*K;
 a_grav=[-9.8;0;0]*0;
 q=zeros(n,1);
@@ -251,9 +258,9 @@ q_init=zeros(n,1);
 qd_init=zeros(n,1);
 
 
-h=.02;
+h=.01;
 
-N_steps=300;
+N_steps=1000;
 
 %wn=1;
 %zeta=.1;
@@ -282,7 +289,8 @@ for k=1:N_steps+1
         
         [q_des,qd_des,qdd_des]=desired_trajectory(t_list(k));
         
-        [S,X]=RK4(@DynamicsODE_with_Christoffel_C,0,L,x0,90);
+        [S1,X1]=RK4(@DynamicsODE_with_Christoffel_C,0,L/2-1e-10,x0,30);
+        [S,X] = RK4(@DynamicsODE_with_Christoffel_C,L/2+1e-10,L,X1(end,:),30);
         x=X(end,:);
         Tend=reshape(x(1:16),4,4);      x(1:16)=[];
         J=reshape(x(1:6*n),6,n);        x(1:6*n)=[];
@@ -303,6 +311,7 @@ for k=1:N_steps+1
         q_err_list(:,k)=q-q_des;
         q_des_list(:,k)=q_des;
 
+        RHS_list(:,k) = M*a+C*v+B*qd+K*q-Kgain*rc_list(:,k)-Q;
         tau_list(:,k)=Aq\(M*a+C*v+B*qd+K*q-Kgain*rc_list(:,k)-Q);
         %tau_list2(:,k)=Aq\(M*a+C*v+B*qd+K*q-Kgain*rc_list(:,k)-Q);
         qdd=M\(-(Cc+B)*qd-K*q+Q+Aq*tau_list(:,k));
@@ -449,16 +458,22 @@ for k=1:N_steps+1
         
         [q_des,qd_des,qdd_des]=desired_trajectory(t_list(k));
         
-        [S,X]=RK4(@DynamicsODE_with_Christoffel_C,0,L,x0,90);
+        [S1,X1]=RK4(@DynamicsODE_with_Christoffel_C,0,L/2-1e-10,x0,30);
+        [S,X] = RK4(@DynamicsODE_with_Christoffel_C,L/2+1e-10,L,X1(end,:),30);
         x=X(end,:);
-        Tend=reshape(x(1:16),4,4);      x(1:16)=[];
-        J=reshape(x(1:6*n),6,n);        x(1:6*n)=[];
+        Tend=reshape(x(1:16),4,4);
+        x(1:16)=[];
+        J=reshape(x(1:6*n),6,n);        
+        x(1:6*n)=[];
         Jdot=reshape(x(1:6*n),6,n);     x(1:6*n)=[];
-        M=reshape(x(1:n*n),n,n);        x(1:n*n)=[];
+        M=reshape(x(1:n*n),n,n);        
+        x(1:n*n)=[];
         Mdot=reshape(x(1:n*n),n,n);     x(1:n*n)=[];
         C=reshape(x(1:n*n),n,n);        x(1:n*n)=[];
-        Cc=reshape(x(1:n*n),n,n);       x(1:n*n)=[];
-        Q=x(1:n).';                   x(1:n)=[];
+        Cc=reshape(x(1:n*n),n,n);       
+        x(1:n*n)=[];
+        Q=x(1:n).';                   
+        x(1:n)=[];
         Aq=reshape(x(1:n*n_tendons),n,n_tendons); %x(1:n*n_tendons)=[];
 
         Cdiff=Cc-C;

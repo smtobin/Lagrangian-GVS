@@ -83,26 +83,59 @@ Mat6r se3_adbar(const Vec6r& w)
  * @param state0 - the initial state at t[0]
  * @param t - a vector of integration points (t[0] corresponds to the time at state0)
  * @param ode_func - a function that, given (time, state, params) returns the time derivative of the state
+ * @param discontinuity_indices - indices of integration points at which the function being integrated is discontinuous
  * @returns the states at each of the integration points
  */
 template<typename StateType>
-static std::vector<StateType> RK4(const StateType& state0, const std::vector<Real>& t, std::function<StateType (Real, const StateType&)> ode_func)
+static std::vector<StateType> RK4(
+    const StateType& state0,
+    const std::vector<Real>& t,
+    std::function<StateType (Real, const StateType&)> ode_func,
+    const std::vector<unsigned>& discontinuity_indices = {})
 {
     std::vector<StateType> states(t.size());
     states[0] = state0;
 
-    // run through each integration point
-    for (unsigned i = 1; i < t.size(); i++)
-    {
-        const Real h = t[i] - t[i-1];
-        
-        // RK4 algorithm
-        const StateType k1 = ode_func(t[i-1], states[i-1]);
-        const StateType k2 = ode_func(t[i-1] + 0.5*h, states[i-1] + 0.5*h*k1);
-        const StateType k3 = ode_func(t[i-1] + 0.5*h, states[i-1] + 0.5*h*k2);
-        const StateType k4 = ode_func(t[i-1] + h, states[i-1] + h*k3);
+    // generate index intervals
+    std::vector<unsigned> intervals(discontinuity_indices.size() + 2);
+    intervals.front() = 0;
+    intervals.back() = t.size()-1;
+    for (unsigned i = 0; i < discontinuity_indices.size(); i++)
+        intervals[i+1] = discontinuity_indices[i];
 
-        states[i] = states[i-1] + h*(k1 + 2*k2 + 2*k3 + k4) / 6.0;
+    // small epsilon for starting/ending just before/after the discontinuity
+    // then we can be sure that we are evaluating the function in the correct regime (e.g. not right at the discontinuity)
+    Real eps = 1e-10;
+
+    // integrate in intervals
+    for (unsigned int_idx = 0; int_idx < intervals.size()-1; int_idx++)
+    {
+        unsigned int_start = intervals[int_idx]; // the index of the integration point at the start of the integration interval (inclusive)
+        unsigned int_end = intervals[int_idx+1]; // the index of the integration point at the end of the integration interval (inclusive)
+
+        // run through each integration point
+        for (unsigned i = int_start+1; i <= int_end; i++)
+        {
+            // if we are at the start of the interval, start a little ahead
+            Real t_i = t[i];
+            if (i == int_end && int_idx != intervals.size()-2)
+                t_i -= eps;
+
+            // if we are at the end of the interval, end a tiny bit back
+            Real t_im1 = t[i-1];
+            if (i == int_start+1 && int_idx != 0)
+                t_im1 += eps;
+
+            const Real h = t_i - t_im1;
+            
+            // RK4 algorithm
+            const StateType k1 = ode_func(t_im1, states[i-1]);
+            const StateType k2 = ode_func(t_im1 + 0.5*h, states[i-1] + 0.5*h*k1);
+            const StateType k3 = ode_func(t_im1 + 0.5*h, states[i-1] + 0.5*h*k2);
+            const StateType k4 = ode_func(t_im1 + h, states[i-1] + h*k3);
+
+            states[i] = states[i-1] + h*(k1 + 2*k2 + 2*k3 + k4) / 6.0;
+        }
     }
 
     return states;
@@ -113,26 +146,61 @@ static std::vector<StateType> RK4(const StateType& state0, const std::vector<Rea
  * @param t - a vector of integration points (t[0] corresponds to the time at state0)
  * @param params - additional constant parameters for the integration
  * @param ode_func - a function that, given (time, state, params) returns the time derivative of the state
+ * @param discontinuity_indices - indices of integration points at which the function being integrated is discontinuous
  * @returns the states at each of the integration points
  */
 template<typename StateType, typename ParamType>
-static std::vector<StateType> RK4(const StateType& state0, const std::vector<Real>& t, const ParamType& params, std::function<StateType (Real, const StateType&, const ParamType&)> ode_func)
+static std::vector<StateType> RK4(
+    const StateType& state0,
+    const std::vector<Real>& t,
+    const ParamType& params,
+    std::function<StateType (Real, const StateType&, const ParamType&)> ode_func,
+    const std::vector<unsigned>& discontinuity_indices = {}
+)
 {
     std::vector<StateType> states(t.size());
     states[0] = state0;
 
-    // run through each integration point
-    for (unsigned i = 1; i < t.size(); i++)
-    {
-        const Real h = t[i] - t[i-1];
-        
-        // RK4 algorithm
-        const StateType k1 = ode_func(t[i-1], states[i-1], params);
-        const StateType k2 = ode_func(t[i-1] + 0.5*h, states[i-1] + 0.5*h*k1, params);
-        const StateType k3 = ode_func(t[i-1] + 0.5*h, states[i-1] + 0.5*h*k2, params);
-        const StateType k4 = ode_func(t[i-1] + h, states[i-1] + h*k3, params);
+    // generate index intervals
+    std::vector<unsigned> intervals(discontinuity_indices.size() + 2);
+    intervals.front() = 0;
+    intervals.back() = t.size()-1;
+    for (unsigned i = 0; i < discontinuity_indices.size(); i++)
+        intervals[i+1] = discontinuity_indices[i];
 
-        states[i] = states[i-1] + h*(k1 + 2*k2 + 2*k3 + k4) / 6.0;
+    // small epsilon for starting/ending just before/after the discontinuity
+    // then we can be sure that we are evaluating the function in the correct regime (e.g. not right at the discontinuity)
+    Real eps = 1e-10;
+
+    // integrate in intervals
+    for (unsigned int_idx = 0; int_idx < intervals.size()-1; int_idx++)
+    {
+        unsigned int_start = intervals[int_idx]; // the index of the integration point at the start of the integration interval (inclusive)
+        unsigned int_end = intervals[int_idx+1]; // the index of the integration point at the end of the integration interval (inclusive)
+
+        // run through each integration point
+        for (unsigned i = int_start+1; i <= int_end; i++)
+        {
+            // if we are at the start of the interval, start a little ahead
+            Real t_i = t[i];
+            if (i == int_end && int_idx != intervals.size()-2)
+                t_i -= eps;
+
+            // if we are at the end of the interval, end a tiny bit back
+            Real t_im1 = t[i-1];
+            if (i == int_start+1 && int_idx != 0)
+                t_im1 += eps;
+
+            const Real h = t_i - t_im1;
+            
+            // RK4 algorithm
+            const StateType k1 = ode_func(t_im1, states[i-1], params);
+            const StateType k2 = ode_func(t_im1 + 0.5*h, states[i-1] + 0.5*h*k1, params);
+            const StateType k3 = ode_func(t_im1 + 0.5*h, states[i-1] + 0.5*h*k2, params);
+            const StateType k4 = ode_func(t_im1 + h, states[i-1] + h*k3, params);
+
+            states[i] = states[i-1] + h*(k1 + 2*k2 + 2*k3 + k4) / 6.0;
+        }
     }
 
     return states;
