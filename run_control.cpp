@@ -92,18 +92,30 @@ int main()
 
     ContinuumRobot robot2 = robot1;
 
-    Real h = 0.01;
-    std::vector<VecXr> qs_rk4 = robot1.simulateRobotControl_RK4(100, h, params);
-    std::vector<VecXr> qs_imm = robot1.simulateRobotControl_IMM(100, h, params, 1e-8);
+    Real h1 = 0.05;
+    int num_steps = 100;
+    std::vector<VecXr> qs_rk4 = robot1.simulateRobotControl_RK4(num_steps, h1, params);
+    std::vector<VecXr> qs_imm = robot1.simulateRobotControl_IMM(num_steps, h1, params, 1e-4);
 
     for (unsigned i = 0; i < qs_rk4.size(); i++)
     {
-        std::cout << "t=" << i*h << ", q_rk4=" << qs_rk4[i].transpose() << ", q_imm=" << qs_imm[i].transpose() << std::endl;
+        std::cout << "t=" << i*h1 << ", q_rk4=" << qs_rk4[i].transpose() << ", q_imm=" << qs_imm[i].transpose() << std::endl;
+    }
+
+    int red_factor = 100;
+    Real h2 = h1/red_factor;
+    std::vector<VecXr> qs_rk42 = robot1.simulateRobotControl_RK4(num_steps*red_factor, h2, params);
+
+    for (unsigned i = 0; i < qs_rk4.size(); i++)
+    {
+        Real err_rk4 = (qs_rk4[i] - qs_rk42[red_factor*i]).norm();
+        Real err_imm = (qs_imm[i] - qs_rk42[red_factor*i]).norm();
+        std::cout << "t=" << i*h1 << ", err_rk4=" << err_rk4 << ", err_imm=" << err_imm << std::endl;
     }
 
     std::vector<Real> ts(qs_rk4.size());
     for (unsigned i = 0; i < ts.size(); i++)
-        ts[i] = i*h;
+        ts[i] = i*h1;
 
     Visualization viz;
     viz.addGraphicsObject(&robot1, 30, qs_rk4, ts);

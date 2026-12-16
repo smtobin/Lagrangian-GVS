@@ -89,7 +89,7 @@ private:
     std::vector<vtkSmartPointer<vtkPolyData>> _tendon_poly_data;
 
 public:
-    ContinuumRobotGraphicsObject(ContinuumRobot* robot_, unsigned num_samples_, const std::vector<VecXr>& qs_, const std::vector<Real>& ts_)
+    ContinuumRobotGraphicsObject(ContinuumRobot* robot_, unsigned num_samples_, const std::vector<VecXr>& qs_, const std::vector<Real>& ts_, Vec3r color = Vec3r(1,0,0))
         : robot(robot_)
         , num_samples(num_samples_)
         , qs(qs_)
@@ -121,7 +121,7 @@ public:
 
         _vtk_actor = vtkSmartPointer<vtkActor>::New();
         _vtk_actor->SetMapper(data_mapper);
-        _vtk_actor->GetProperty()->SetColor(1, 0, 0);
+        _vtk_actor->GetProperty()->SetColor(color[0], color[1], color[2]);
         _vtk_actor->GetProperty()->SetInterpolationToPBR();
 
         // tendons
@@ -497,9 +497,9 @@ struct Visualization
     void displayWindow() { _render_window->Render(); }
     void interactorStart() { _start_time = std::chrono::high_resolution_clock::now(); _interactor->Start(); }
 
-    void addGraphicsObject(ContinuumRobot* robot, int num_samples, const std::vector<VecXr>& qs, const std::vector<Real>& ts)
+    void addGraphicsObject(ContinuumRobot* robot, int num_samples, const std::vector<VecXr>& qs, const std::vector<Real>& ts, Vec3r color = Vec3r(1,0,0))
     {
-        _graphics_objects.emplace_back(robot, num_samples, qs, ts);
+        _graphics_objects.emplace_back(robot, num_samples, qs, ts, color);
         _frame_index.push_back(0);
     }
 
@@ -697,7 +697,8 @@ struct Visualization
             auto& obj = viz->_graphics_objects[i];
 
             // find the latest q for the current t
-            while (viz->_frame_index[i]+1 < obj.ts.size() && t > obj.ts[viz->_frame_index[i]++]);
+            while (viz->_frame_index[i]+1 < obj.ts.size() && t > obj.ts[viz->_frame_index[i]])
+                viz->_frame_index[i]++;
 
             VecXr q = obj.qs[viz->_frame_index[i]];
 

@@ -406,6 +406,31 @@ public:
         return derivative;
     }
 
+    VecXr timeDerivative(Real t, const VecXr& q_qdot)
+    {
+        VecXr q = q_qdot(Eigen::seqN(0,_n));
+        VecXr qdot = q_qdot(Eigen::seqN(_n, _n));
+
+        IntegrationParams params;
+        params.q = q;
+        params.qdot = qdot;
+        params.t = t;
+
+        std::vector<ContinuumRobotState> output = Math::RK4<ContinuumRobotState, IntegrationParams>(
+            _state0, _s_ips, params,
+            [this](Real s, const ContinuumRobotState& state, const IntegrationParams& params) { return this->dynamicsODE(s, state, params); },
+            _s_ip_discontinuity_indices
+        );
+        const ContinuumRobotState& end = output.back();
+        VecXr RHS = end.Q - _K*q - end.c;
+        VecXr qdd = end.M.partialPivLu().solve(RHS);
+
+        VecXr qd_qdd = VecXr::Zero(2*_n);
+        qd_qdd(Eigen::seqN(0, _n)) = qdot;
+        qd_qdd(Eigen::seqN(_n, _n)) = qdd;
+        return qd_qdd;
+    }
+
     VecXr controlTimeDerivative(Real t, const VecXr& q_qdot, const ControlTimeIntegrationParams& params)
     {
         VecXr q = q_qdot(Eigen::seqN(0,_n));
@@ -452,7 +477,7 @@ public:
 
         ImplicitMidpointOutput midpoint_output;
 
-        unsigned MAX_ITER = 20;
+        unsigned MAX_ITER = 1000;
         for (unsigned j = 0; j < MAX_ITER; j++)
         {
             // integrate ODE to get state along robot
@@ -487,6 +512,8 @@ public:
         midpoint_output.qdot = 2*params.qdot - qdk;
         midpoint_output.t = tk + h;
 
+        // std::cout << "Iter to convergence: " << midpoint_output.iter_to_convergence << std::endl;
+
         return midpoint_output;
     }
 
@@ -499,7 +526,7 @@ public:
 
         ImplicitMidpointOutputChristoffel midpoint_output;
 
-        unsigned MAX_ITER = 20;
+        unsigned MAX_ITER = 1000;
         for (unsigned j = 0; j < MAX_ITER; j++)
         {
             // integrate ODE to get state along robot
@@ -533,6 +560,8 @@ public:
         midpoint_output.q = 2*params.q - qk;
         midpoint_output.qdot = 2*params.qdot - qdk;
         midpoint_output.t = tk + h;
+
+        // std::cout << "Iter to convergence: " << midpoint_output.iter_to_convergence << std::endl;
 
         return midpoint_output;
     }
@@ -572,8 +601,19 @@ public:
             VecXr Q_tau = end.S*tau;
 
             // solve implicit midpoint system
-            MatXr H = 2.0/h * end.M + 2*end.C + h/2.0*_K;
-            VecXr b = 2.0/h * end.M * qdk + end.C*params.qdot - _K*qk + end.Q + Q_tau;
+            // MatXr H = 2.0/h * end.M + 2*end.C + h/2.0*_K;
+            // VecXr b = 2.0/h * end.M * qdk + end.C*params.qdot - _K*qk + end.Q + Q_tau;
+
+            MatXr I = MatXr::Identity(_n, _n);
+            const MatXr& Lambda = time_params.Lambda;
+            const MatXr& G = time_params.Kgain;
+
+            MatXr H = end.M*(2.0/h*I + Lambda) + 
+                end.C*(2*I + h/2.0*Lambda) +
+                G*(I + h/2.0*Lambda);
+            VecXr b = end.M*(2.0/h*qdk + qdd_des + Lambda*qd_des) +
+                end.C*params.qdot +
+                (end.C + G)*(qd_des + Lambda*(q_des - qk));
 
 
             // MatXr H = 2.0/h*end.M + end.C + h/2.0*_K;
@@ -604,7 +644,34 @@ public:
         return midpoint_output;
     }
 
-    std::vector<VecXr> simulateRobot(unsigned num_steps, Real h, bool use_christoffel=false, Real tol=1e-4)
+    std::vector<VecXr> simulateRobot_RK4(unsigned num_steps, Real h)
+    {
+        std::vector<Real> ts(num_steps+1);
+        for (unsigned i = 0; i < ts.size(); i++)
+            ts[i] = i*h;
+
+        VecXr q_qd0 = VecXr::Zero(2*_n);
+        q_qd0(Eigen::seqN(0, _n)) = _q;
+        q_qd0(Eigen::seqN(_n, _n)) = _qdot;
+
+        auto t1 = std::chrono::high_resolution_clock::now();
+        std::vector<VecXr> output = Math::RK4<VecXr>(q_qd0, ts,
+            [this](Real t, const VecXr& state) { return this->timeDerivative(t, state); }
+        );
+        auto t2 = std::chrono::high_resolution_clock::now();
+        double elapsed_ms = std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count()/1.0e6;
+        std::cout << "Simulating " << num_steps << " steps with RK4 " << " took " << elapsed_ms << " ms." << std::endl;
+        
+        std::vector<VecXr> qs(output.size());
+        for (unsigned i = 0; i < output.size(); i++)
+        {
+            qs[i] = output[i](Eigen::seqN(0, _n));
+        }
+
+        return qs;
+    }
+
+    std::vector<VecXr> simulateRobot_IMM(unsigned num_steps, Real h, bool use_christoffel=false, Real tol=1e-4)
     {
         std::vector<VecXr> qs(num_steps+1);
         std::vector<Real> KEs(num_steps+1);
@@ -619,6 +686,7 @@ public:
         PEs[0] = 0;
         qs[0] = _q;
 
+        int total_iterations = 0;
         auto t1 = std::chrono::high_resolution_clock::now();
         for (unsigned i = 0; i < num_steps; i++)
         {
@@ -628,6 +696,7 @@ public:
                 qk = output.q;
                 qdk = output.qdot;
                 t = output.t;
+                total_iterations += output.iter_to_convergence;
 
                 KEs[i+1] = output.tip_state.KE;
                 PEs[i+1] = output.tip_state.PE;
@@ -639,6 +708,7 @@ public:
                 qk = output.q;
                 qdk = output.qdot;
                 t = output.t;
+                total_iterations += output.iter_to_convergence;
 
                 KEs[i+1] = output.tip_state.KE;
                 PEs[i+1] = output.tip_state.PE;
@@ -650,10 +720,12 @@ public:
         double elapsed_ms = std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count()/1.0e6;
         std::cout << "Simulating " << num_steps << " steps with tolerance " << tol << " took " << elapsed_ms << " ms." << std::endl;
 
-        for (unsigned i = 0; i < num_steps; i++)
-        {
-            std::cout << "KE " << i << ": " << KEs[i] << std::endl;
-        }
+        // for (unsigned i = 0; i < num_steps; i++)
+        // {
+        //     std::cout << "KE " << i << ": " << KEs[i] << std::endl;
+        // }
+
+        std::cout << "Total IMM iterations: " << total_iterations << std::endl;
 
         return qs;
     }
